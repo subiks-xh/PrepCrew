@@ -1,0 +1,269 @@
+// PrepCrew relational schema.
+//
+// Prisma owns the DDL: it is the single source of truth for tables, and it
+// generates the migrations the backend applies. The Python agent service reads
+// and writes the same tables over asyncpg (see docs/adr/0003), so table and
+// column names here are part of the contract between the two services.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------- accounts --
+
+model User {
+  id              String   @id @default(cuid())
+  email           String   @unique
+  name            String
+  passwordHash    String
+  targetCompanies String[] @default([])
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  refreshTokens    RefreshToken[]
+  quizSessions     QuizSession[]
+  weakAreas        WeakArea[]
+  questionHistory  QuestionHistory[]
+  interviewSessions InterviewSession[]
+  resumeReviews    ResumeReview[]
+  agentJobs        AgentJob[]
+
+  @@index([createdAt])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  // Never store the raw token — only its SHA-256 digest.
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+// ------------------------------------------------------------------- quizzes --
+
+model QuizSession {
+  id          String        @id @default(cuid())
+  userId      String
+  topic       String
+  subtopic    String?
+  difficulty  Int           @default(1)
+  // pending = questions issued, not yet submitted
+  status      QuizStatus    @default(pending)
+  score       Float?
+  total       Int           @default(0)
+  correct     Int           @default(0)
+  // Set once the Diagnostician has folded this session into the weakness model.
+  diagnosedAt DateTime?
+  startedAt   DateTime      @default(now())
+  completedAt DateTime?
+
+  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questions QuizQuestion[]
+
+  @@index([userId, status])
+  @@index([userId, completedAt])
+  @@map("quiz_sessions")
+}
+
+enum QuizStatus {
+  pending
+  completed
+}
+
+model QuizQuestion {
+  id           String  @id @default(cuid())
+  sessionId    String
+  prompt       String
+  options      String[]
+  correctIndex Int
+  explanation  String?
+  difficulty   Int     @default(1)
+  position     Int     @default(0)
+
+  session QuizSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  answer  QuizAnswer?
+
+  @@index([sessionId])
+  @@map("quiz_questions")
+}
+
+model QuizAnswer {
+  id         String  @id @default(cuid())
+  questionId String  @unique
+  // Kept so a wrong answer can be shown back to the user later.
+  givenIndex Int?
+  givenText  String?
+  isCorrect  Boolean
+
+  question QuizQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@map("quiz_answers")
+}
+
+// ------------------------------------------------------------- weak areas --
+
+/// One row per (user, topic, subtopic). Mastery is an exponentially weighted
+/// moving average over that subtopic's scores, so recent sessions dominate.
+model WeakArea {
+  id        String   @id @default(cuid())
+  userId    String
+  topic     String
+  subtopic  String
+  /// 0..1 — 0 is no mastery. Derived from quiz + interview performance.
+  mastery   Float    @default(0)
+  /// 0..1 — how much evidence backs the mastery estimate.
+  confidence Float   @default(0)
+  samples   Int      @default(0)
+  /// Mastery at the previous update, so the UI can show a trend arrow.
+  prevMastery Float  @default(0)
+  lastSeen  DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, topic, subtopic])
+  @@index([userId, mastery])
+  @@map("weak_areas")
+}
+
+/// Every question ever issued, kept as text so the FAISS index can be rebuilt
+/// from scratch if the embedding model changes.
+model QuestionHistory {
+  id         String   @id @default(cuid())
+  userId     String
+  sessionId  String?
+  topic      String
+  subtopic   String?
+  prompt     String
+  difficulty Int      @default(1)
+  /// Which embedding model produced the vector. Index rebuilds key off this.
+  embedderId String
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, topic])
+  @@map("question_history")
+}
+
+// --------------------------------------------------------------- interviews --
+
+model InterviewSession {
+  id            String             @id @default(cuid())
+  userId        String
+  targetCompany String
+  interviewType String
+  status        InterviewStatus    @default(active)
+  exchanges     Int                @default(0)
+  /// Structured feedback, written when the interview ends.
+  feedback      Json?
+  score         Float?
+  startedAt     DateTime           @default(now())
+  completedAt   DateTime?
+
+  user  User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  turns InterviewExchange[]
+
+  @@index([userId, status])
+  @@map("interview_sessions")
+}
+
+enum InterviewStatus {
+  active
+  completed
+}
+
+model InterviewExchange {
+  id        String   @id @default(cuid())
+  sessionId String
+  role      Speaker
+  content   String
+  /// True when the interviewer deliberately probed a stored weak area.
+  probedWeakArea Boolean @default(false)
+  createdAt DateTime @default(now())
+
+  session InterviewSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+  @@map("interview_exchanges")
+}
+
+enum Speaker {
+  interviewer
+  candidate
+}
+
+// ------------------------------------------------------------------ resumes --
+
+model ResumeReview {
+  id             String   @id @default(cuid())
+  userId         String
+  targetCompany  String
+  jobDescription String?
+  /// Extracted text, so a review never needs the PDF again.
+  resumeText     String
+  /// Object-storage key for the original upload, when one was provided.
+  storageKey     String?
+  atsScore       Float
+  feedback       Json
+  createdAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("resume_reviews")
+}
+
+// --------------------------------------------------------------- job queue --
+
+/// Mirrors a BullMQ job so its state is queryable over HTTP without touching
+/// Redis, and survives a Redis flush.
+model AgentJob {
+  id        String     @id @default(cuid())
+  userId    String
+  kind      AgentKind
+  status    JobStatus  @default(queued)
+  input     Json
+  result    Json?
+  error     String?
+  attempts  Int        @default(0)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@map("agent_jobs")
+}
+
+enum AgentKind {
+  diagnosis
+  drill
+  interview_start
+  interview_message
+  resume_review
+}
+
+enum JobStatus {
+  queued
+  active
+  completed
+  failed
+}

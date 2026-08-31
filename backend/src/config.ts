@@ -45,6 +45,13 @@ export interface AppConfig {
   llmMode: "live" | "mock";
   rateLimit: { enabled: boolean; windowMs: number; maxLlm: number };
   storage: { driver: "local" | "s3"; localDir: string; bucket: string };
+  s3Region: string;
+  s3AccessKey: string;
+  s3SecretKey: string;
+  s3Endpoint: string | undefined;
+  queueConcurrency: number;
+  queueRateMax: number;
+  queueRateWindowMs: number;
 }
 
 const DEV_ACCESS_SECRET = "prepcrew-development-access-secret-change-me";
@@ -84,6 +91,13 @@ export function loadConfig(): AppConfig {
       localDir: process.env.STORAGE_LOCAL_DIR?.trim() || "./storage",
       bucket: process.env.S3_BUCKET?.trim() || "prepcrew-resumes",
     },
+    s3Region: process.env.S3_REGION?.trim() || "us-east-1",
+    s3AccessKey: process.env.S3_ACCESS_KEY?.trim() || "",
+    s3SecretKey: process.env.S3_SECRET_KEY?.trim() || "",
+    s3Endpoint: process.env.S3_ENDPOINT?.trim() || undefined,
+    queueConcurrency: int("QUEUE_CONCURRENCY", 4),
+    queueRateMax: int("QUEUE_RATE_MAX", 30),
+    queueRateWindowMs: int("QUEUE_RATE_WINDOW_MS", 60_000),
   };
 }
 
