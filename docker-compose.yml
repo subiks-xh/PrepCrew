@@ -1,46 +1,142 @@
+name: prepcrew
+
 services:
-  db:
+  # ---------------------------------------------------------------- Postgres
+  postgres:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: prepcrew
-      POSTGRES_PASSWORD: prepcrew
-      POSTGRES_DB: prepcrew
+      POSTGRES_USER: ${POSTGRES_USER:-prepcrew}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prepcrew}
+      POSTGRES_DB: ${POSTGRES_DB:-prepcrew}
+    ports:
+      - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U prepcrew -d prepcrew"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-prepcrew} -d ${POSTGRES_DB:-prepcrew}"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 12
 
+  # ------------------------------------------------------------------- Redis
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  # ------------------------------------------------- Prisma migrations (once)
   migrate:
-    build: .
+    build:
+      context: ./backend
+      target: deps
     depends_on:
-      db:
+      postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://prepcrew:prepcrew@db:5432/prepcrew
-    command: ["npx", "drizzle-kit", "migrate"]
+      DATABASE_URL: ${DATABASE_URL:-postgresql://prepcrew:prepcrew@postgres:5432/prepcrew?schema=public}
+    working_dir: /app
+    command: ["npx", "prisma", "migrate", "deploy"]
     restart: "no"
 
-  app:
-    build: .
+  # --------------------------------------------------------- Agent service
+  # Python FastAPI + LangGraph + FAISS. Internal only — never browser-facing.
+  agent-service:
+    build:
+      context: ./agent-service
+    restart: unless-stopped
+    environment:
+      LLM_MODE: ${LLM_MODE:-live}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      GROQ_FAST_MODEL: ${GROQ_FAST_MODEL:-llama-3.1-8b-instant}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-256}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      PORT: 8100
+    ports:
+      - "8100:8100"
+    volumes:
+      # The FAISS index must survive container restarts.
+      - faissdata:/data/faiss
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8100/health').status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # -------------------------------------------------------------- Backend API
+  backend:
+    build:
+      context: ./backend
     restart: unless-stopped
     depends_on:
-      db:
+      postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      agent-service:
+        condition: service_started
     environment:
-      NODE_ENV: production
-      DATABASE_URL: postgresql://prepcrew:prepcrew@db:5432/prepcrew
-      # REQUIRED — pass it through from your shell or a .env file next to this compose file.
-      GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY must be set}
-      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set (openssl rand -hex 32)}
-      RATE_LIMIT_ENABLED: "true"
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 4000
+      DATABASE_URL: ${DATABASE_URL:-postgresql://prepcrew:prepcrew@postgres:5432/prepcrew?schema=public}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      AGENT_SERVICE_URL: ${AGENT_SERVICE_URL:-http://agent-service:8100}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET must be set (openssl rand -hex 32)}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set (openssl rand -hex 32)}
+      JWT_ACCESS_TTL_SECONDS: ${JWT_ACCESS_TTL_SECONDS:-900}
+      JWT_REFRESH_TTL_SECONDS: ${JWT_REFRESH_TTL_SECONDS:-2592000}
+      BCRYPT_ROUNDS: ${BCRYPT_ROUNDS:-12}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      LLM_MODE: ${LLM_MODE:-live}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
+      RATE_LIMIT_MAX_LLM: ${RATE_LIMIT_MAX_LLM:-20}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+      STORAGE_LOCAL_DIR: /data/storage
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
-      - "3000:3000"
+      - "4000:4000"
+    volumes:
+      - storagedata:/data/storage
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---------------------------------------------------------------- Frontend
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+    environment:
+      VITE_API_BASE_URL: ${BACKEND_PUBLIC_URL:-http://localhost:4000}
+    ports:
+      - "5173:5173"
 
 volumes:
   pgdata:
+  redisdata:
+  faissdata:
+  storagedata:

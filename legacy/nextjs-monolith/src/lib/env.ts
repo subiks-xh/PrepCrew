@@ -41,6 +41,10 @@ export interface AppConfig {
   llmTimeoutMs: number;
   /** Extra retries on 429/5xx from Groq. */
   llmMaxRetries: number;
+  /** `"live"` calls Groq; `"mock"` answers locally with no network. */
+  llmMode: "live" | "mock";
+  /** True when mock mode is active and therefore simulated. */
+  llmIsMock: boolean;
   /** Secret used to sign session cookies. */
   authSecret: string;
   /** Whether a usable AUTH_SECRET was supplied (vs. the dev fallback). */
@@ -62,6 +66,22 @@ export interface AppConfig {
 
 const DEV_SECRET = "prepcrew-development-secret-change-me";
 
+/**
+ * Mock mode is for demos, local testing and CI. It is refused in production
+ * unless someone explicitly opts in, so a simulated app can never be shipped by
+ * accident.
+ */
+function llmMode(): { llmMode: "live" | "mock"; llmIsMock: boolean } {
+  const requested = (process.env.LLM_MODE ?? "live").trim().toLowerCase();
+  if (requested !== "mock") return { llmMode: "live", llmIsMock: false };
+
+  const production = process.env.NODE_ENV === "production";
+  const allowed = ["1", "true", "yes"].includes((process.env.ALLOW_MOCK_LLM_IN_PRODUCTION ?? "").toLowerCase());
+
+  if (production && !allowed) return { llmMode: "live", llmIsMock: false };
+  return { llmMode: "mock", llmIsMock: true };
+}
+
 export function loadConfig(): AppConfig {
   const secret = process.env.AUTH_SECRET?.trim();
   return {
@@ -71,6 +91,7 @@ export function loadConfig(): AppConfig {
     fastModel: process.env.GROQ_FAST_MODEL?.trim() || DEFAULT_GROQ_FAST_MODEL,
     llmTimeoutMs: int("LLM_TIMEOUT_MS", 60_000),
     llmMaxRetries: int("LLM_MAX_RETRIES", 2),
+    ...llmMode(),
     authSecret: secret || DEV_SECRET,
     authSecretIsDefault: !secret,
     sessionTtlSeconds: int("SESSION_TTL_SECONDS", 60 * 60 * 24 * 30),
@@ -111,6 +132,9 @@ export function configIssues(): string[] {
     issues.push("GROQ_API_KEY is not set — AI agents will return 503");
   } else if (!cfg.groqApiKey.startsWith("gsk_")) {
     issues.push("GROQ_API_KEY does not look like a Groq key (expected a 'gsk_' prefix)");
+  }
+  if (cfg.llmIsMock) {
+    issues.push("LLM_MODE=mock — AI responses are simulated locally, not produced by Groq");
   }
   if (cfg.authSecretIsDefault) {
     issues.push("AUTH_SECRET is not set — sessions are signed with an insecure development secret");

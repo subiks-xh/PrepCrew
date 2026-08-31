@@ -13,13 +13,14 @@ import Groq, {
   APIUserAbortError,
   RateLimitError,
 } from "groq-sdk";
-import type { ChatCompletionMessageParam } from "groq-sdk/resources/chat/completions";
 import { config } from "./env";
 import { AppError } from "./errors";
 import { extractJson, JsonParseError } from "./json";
+import { mockComplete } from "./llm/mock";
 import { logger } from "./logger";
+import type { ChatMessage } from "./llm/types";
 
-export type ChatMessage = ChatCompletionMessageParam;
+export type { ChatMessage } from "./llm/types";
 
 export interface ChatOptions {
   messages: ChatMessage[];
@@ -41,7 +42,7 @@ let client: Groq | null = null;
 export function getGroqClient(): Groq {
   const cfg = config();
 
-  if (!cfg.groqApiKey) {
+  if (!cfg.groqApiKey && !cfg.llmIsMock) {
     throw AppError.serviceUnavailable(
       "AI is not configured on this server. Set GROQ_API_KEY and restart."
     );
@@ -63,9 +64,13 @@ export function resetGroqClient(): void {
   client = null;
 }
 
-/** `true` when the configured key can be used to call Groq. */
+/**
+ * `true` when the agents can produce a response — either a real Groq key is
+ * present, or mock mode is answering locally.
+ */
 export function isGroqConfigured(): boolean {
-  return Boolean(config().groqApiKey);
+  const cfg = config();
+  return Boolean(cfg.groqApiKey) || cfg.llmIsMock;
 }
 
 function translateError(err: unknown): never {
@@ -121,6 +126,12 @@ function translateError(err: unknown): never {
 /** Single completion. Returns the assistant's text content. */
 export async function chat(options: ChatOptions): Promise<string> {
   const cfg = config();
+
+  if (cfg.llmIsMock) {
+    logger.debug("llm_call_mock", { json: Boolean(options.json) });
+    return mockComplete(options.messages, Boolean(options.json));
+  }
+
   const groq = getGroqClient();
   const model = options.model ?? (options.tier === "fast" ? cfg.fastModel : cfg.model);
 
@@ -209,6 +220,10 @@ export async function chatJson<T = Record<string, unknown>>(options: ChatJsonOpt
  */
 export async function pingGroq(signal?: AbortSignal): Promise<{ ok: boolean; model: string; detail?: string }> {
   const cfg = config();
+
+  if (cfg.llmIsMock) {
+    return { ok: true, model: "mock (local)", detail: "LLM_MODE=mock — no provider call was made" };
+  }
   if (!cfg.groqApiKey) return { ok: false, model: cfg.model, detail: "GROQ_API_KEY is not set" };
 
   try {

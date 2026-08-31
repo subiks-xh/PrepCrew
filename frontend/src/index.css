@@ -1,0 +1,14 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-gray-950 text-gray-100 antialiased;
+  }
+  /* Visible focus for keyboard users — required for the accessibility bar. */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-indigo-400;
+  }
+}

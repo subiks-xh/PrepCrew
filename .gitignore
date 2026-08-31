@@ -1,36 +1,49 @@
 # dependencies
 node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# next.js
+# build output
+dist/
+.vite/
+build/
 .next/
 out/
-build/
-next-env.d.ts
-
-# production
-dist/
-
-# local data store (file-backed persistence)
-.data/
+*.tsbuildinfo
 
 # environment — never commit secrets
 .env
 .env.local
 .env.*.local
+!.env.example
+
+# local data
+storage/
+.data/
+*.sqlite
+pgdata/
+
+# vector index artifacts (rebuildable — see docs on index versioning)
+faiss_index/
+*.faiss
+*.index
 
 # logs
 *.log
 npm-debug.log*
-yarn-error.log*
-
-# tooling caches
-.cache/
-.turbo/
-coverage/
-*.tsbuildinfo
 
 # editors / os
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+
+# coverage
+coverage/
+htmlcov/
+.coverage
