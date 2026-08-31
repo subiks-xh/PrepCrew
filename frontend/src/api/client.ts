@@ -18,8 +18,22 @@ export class ApiError extends Error {
   }
 }
 
-let accessToken: string | null = localStorage.getItem("prepcrew.access") ?? null;
-let refreshToken: string | null = localStorage.getItem("prepcrew.refresh") ?? null;
+const ACCESS_KEY = "prepcrew.access";
+const REFRESH_KEY = "prepcrew.refresh";
+
+/**
+ * Tokens are read from storage on every access rather than cached in a module
+ * variable. A cached copy goes stale the moment anything else writes storage —
+ * a second tab signing out, or the refresh flow — and the app then keeps
+ * sending a token that is no longer current.
+ */
+function getAccessToken(): string | null {
+  return localStorage.getItem(ACCESS_KEY);
+}
+function getRefreshToken(): string | null {
+  return localStorage.getItem(REFRESH_KEY);
+}
+
 const listeners = new Set<(signedIn: boolean) => void>();
 
 export function onAuthChange(listener: (signedIn: boolean) => void): () => void {
@@ -32,16 +46,16 @@ export function onAuthChange(listener: (signedIn: boolean) => void): () => void 
 }
 
 export function isSignedIn(): boolean {
-  return accessToken !== null;
+  return getAccessToken() !== null;
 }
 
 export function setTokens(access: string | null, refresh?: string | null) {
-  accessToken = access;
-  if (refresh !== undefined) refreshToken = refresh;
-  if (access) localStorage.setItem("prepcrew.access", access);
-  else localStorage.removeItem("prepcrew.access");
-  if (refresh) localStorage.setItem("prepcrew.refresh", refresh);
-  else if (refresh === null) localStorage.removeItem("prepcrew.refresh");
+  if (access) localStorage.setItem(ACCESS_KEY, access);
+  else localStorage.removeItem(ACCESS_KEY);
+
+  if (refresh) localStorage.setItem(REFRESH_KEY, refresh);
+  else if (refresh === null) localStorage.removeItem(REFRESH_KEY);
+
   for (const listener of listeners) listener(access !== null);
 }
 
@@ -54,17 +68,18 @@ async function raw(path: string, init: RequestInit, useAuth: boolean): Promise<R
     ...init,
     headers: {
       ...(init.body ? { "content-type": "application/json" } : {}),
-      ...(useAuth && accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+      ...(useAuth && getAccessToken() ? { authorization: `Bearer ${getAccessToken()}` } : {}),
       ...init.headers,
     },
   });
 }
 
 async function refreshOnce(): Promise<boolean> {
-  if (!refreshToken) return false;
+  const current = getRefreshToken();
+  if (!current) return false;
   const response = await raw(
     "/api/v1/auth/refresh",
-    { method: "POST", body: JSON.stringify({ refreshToken }) },
+    { method: "POST", body: JSON.stringify({ refreshToken: current }) },
     false
   );
   if (!response.ok) {
