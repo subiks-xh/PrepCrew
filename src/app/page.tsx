@@ -1,9 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { COMPANIES } from "@/lib/utils";
 import { Spinner } from "@/components/ui/Spinner";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
+import { useUser } from "@/context/UserContext";
 
 const AGENTS = [
   {
@@ -54,12 +56,23 @@ const AGENTS = [
 
 export default function HomePage() {
   const router = useRouter();
+  const { user, isLoading, signIn } = useUser();
   const [step, setStep] = useState<"landing" | "signup">("landing");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [selectedCompanies, setSelectedCompanies] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  // Already signed in? Skip the landing page. `?next=` is where the middleware
+  // sent them from when their session was missing.
+  useEffect(() => {
+    if (isLoading || !user) return;
+    const params = new URLSearchParams(window.location.search);
+    const next = params.get("next");
+    const allowed = ["/dashboard", "/drill", "/interview", "/resume"];
+    router.replace(next && allowed.includes(next) ? next : "/dashboard");
+  }, [user, isLoading, router]);
 
   const toggleCompany = (c: string) => {
     setSelectedCompanies((prev) =>
@@ -75,17 +88,15 @@ export default function HomePage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/users", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, targetCompanies: selectedCompanies }),
+      await signIn({
+        name: name.trim(),
+        email: email.trim(),
+        targetCompanies: selectedCompanies,
       });
-      const user = await res.json();
-      if (!res.ok) throw new Error(user.error ?? "Failed");
-      localStorage.setItem("prepcrew_user", JSON.stringify(user));
       router.push("/dashboard");
+      router.refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong");
+      setError(e instanceof Error ? e.message : "Something went wrong. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -297,11 +308,7 @@ export default function HomePage() {
                 </div>
               </div>
 
-              {error && (
-                <div className="bg-red-500/10 border border-red-500/20 text-red-400 text-sm px-4 py-3 rounded-xl mb-4">
-                  {error}
-                </div>
-              )}
+              <ErrorBanner message={error || null} onDismiss={() => setError("")} className="mb-4" />
 
               <button
                 onClick={handleStart}

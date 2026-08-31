@@ -1,11 +1,14 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useRef, useState } from "react";
+import Link from "next/link";
 import { Nav } from "@/components/Nav";
+import { RequireUser } from "@/components/RequireUser";
 import { Spinner } from "@/components/ui/Spinner";
 import { AgentBadge } from "@/components/ui/AgentBadge";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { COMPANIES } from "@/lib/utils";
+import { jsonPost } from "@/lib/api";
 
 interface ResumeFeedback {
   atsScore: number;
@@ -49,8 +52,16 @@ ACHIEVEMENTS
 - Active member of coding club`;
 
 export default function ResumePage() {
-  const router = useRouter();
-  const [user, setUser] = useState<{ id: number; name: string } | null>(null);
+  return (
+    <RequireUser>
+      <ResumeContent />
+    </RequireUser>
+  );
+}
+
+function ResumeContent() {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<"form" | "results">("form");
   const [targetCompany, setTargetCompany] = useState<string>("Cognizant GenC Next");
   const [jobDescription, setJobDescription] = useState("");
@@ -60,35 +71,43 @@ export default function ResumePage() {
   const [atsScore, setAtsScore] = useState(0);
   const [activeTab, setActiveTab] = useState<"overview" | "keywords" | "improvements" | "rewrites">("overview");
 
-  useEffect(() => {
-    const stored = localStorage.getItem("prepcrew_user");
-    if (!stored) { router.push("/"); return; }
-    setUser(JSON.parse(stored));
-  }, [router]);
+  /** Load a .txt/.md/.doc resume the student dropped in, so they do not have to copy-paste. */
+  const handleFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 2_000_000) {
+      setError("That file is too large (max 2 MB).");
+      return;
+    }
+    setError(null);
+    try {
+      const text = await file.text();
+      if (!text.trim()) {
+        setError("That file had no readable text. If it is a PDF, copy the text out and paste it below.");
+        return;
+      }
+      setResumeText(text);
+    } catch {
+      setError("Could not read that file. Paste your resume text instead.");
+    }
+  };
 
   const handleSubmit = async () => {
-    if (!user || !resumeText.trim()) {
-      alert("Please paste your resume text.");
+    if (!resumeText.trim()) {
+      setError("Please paste your resume text, or upload a text file.");
       return;
     }
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch("/api/agent/resume", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          userId: user.id,
-          targetCompany,
-          jobDescription,
-          resumeText,
-        }),
-      });
-      const data = await res.json();
+      const data = await jsonPost<{ atsScore: number; feedback: ResumeFeedback }>(
+        "/api/agent/resume",
+        { targetCompany, jobDescription, resumeText }
+      );
       setFeedback(data.feedback);
       setAtsScore(data.atsScore);
       setPhase("results");
-    } catch {
-      alert("Failed to analyze resume. Check your API key.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not analyse your resume.");
     } finally {
       setLoading(false);
     }
@@ -111,13 +130,15 @@ export default function ResumePage() {
 
   return (
     <div className="min-h-screen bg-gray-950 text-white">
-      <Nav userName={user?.name} />
+      <Nav />
       <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-20 pb-16">
 
         <div className="flex items-center gap-3 mb-8">
           <AgentBadge agent="resume" />
           <h1 className="text-2xl font-bold">Resume Reviewer</h1>
         </div>
+
+        <ErrorBanner message={error} onDismiss={() => setError(null)} className="mb-6" />
 
         {phase === "form" ? (
           <div className="grid lg:grid-cols-5 gap-6">
@@ -174,12 +195,32 @@ export default function ResumePage() {
             <div className="lg:col-span-3 glass rounded-2xl p-5 border border-white/5">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="font-semibold text-sm text-gray-300">Your Resume Text</h2>
-                <button
-                  onClick={() => setResumeText(SAMPLE_RESUME)}
-                  className="text-xs text-indigo-400 hover:underline"
-                >
-                  Load sample →
-                </button>
+                <div className="flex items-center gap-3">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".txt,.md,.text,text/plain"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleFile(e.target.files?.[0]);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="text-xs text-emerald-400 hover:underline"
+                  >
+                    Upload .txt / .md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResumeText(SAMPLE_RESUME)}
+                    className="text-xs text-indigo-400 hover:underline"
+                  >
+                    Load sample →
+                  </button>
+                </div>
               </div>
               <textarea
                 value={resumeText}
@@ -336,12 +377,12 @@ export default function ResumePage() {
                 >
                   📄 Review Again
                 </button>
-                <button
-                  onClick={() => router.push("/dashboard")}
-                  className="flex-1 border border-white/10 hover:border-white/20 text-gray-300 font-semibold py-3 rounded-xl transition-all"
+                <Link
+                  href="/dashboard"
+                  className="flex-1 text-center border border-white/10 hover:border-white/20 text-gray-300 font-semibold py-3 rounded-xl transition-all"
                 >
                   📊 Dashboard
-                </button>
+                </Link>
               </div>
             </div>
           )

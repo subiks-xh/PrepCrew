@@ -3,9 +3,13 @@
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Nav } from "@/components/Nav";
+import { RequireUser } from "@/components/RequireUser";
 import { Spinner } from "@/components/ui/Spinner";
 import { AgentBadge } from "@/components/ui/AgentBadge";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { COMPANIES } from "@/lib/utils";
+import { jsonPost, jsonPut } from "@/lib/api";
+import type { InterviewFeedbackPayload, InterviewType } from "@/lib/agents/types";
 import ReactMarkdown from "react-markdown";
 
 interface Message {
@@ -14,16 +18,7 @@ interface Message {
   timestamp: Date;
 }
 
-interface Feedback {
-  overallScore: number;
-  communication: number;
-  technical: number;
-  confidence: number;
-  strengths: string[];
-  improvements: string[];
-  summary: string;
-  recommendation: "hire" | "maybe" | "no";
-}
+type Feedback = InterviewFeedbackPayload;
 
 const recommendationConfig = {
   hire: { label: "Strong Hire ✅", color: "text-emerald-400", bg: "bg-emerald-500/10 border-emerald-500/20" },
@@ -32,11 +27,19 @@ const recommendationConfig = {
 };
 
 export default function InterviewPage() {
+  return (
+    <RequireUser>
+      <InterviewContent />
+    </RequireUser>
+  );
+}
+
+function InterviewContent() {
   const router = useRouter();
-  const [user, setUser] = useState<{ id: number; name: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<"setup" | "interview" | "feedback">("setup");
   const [targetCompany, setTargetCompany] = useState<string>("Cognizant GenC Next");
-  const [interviewType, setInterviewType] = useState<"technical" | "hr" | "mixed">("mixed");
+  const [interviewType, setInterviewType] = useState<InterviewType>("mixed");
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -48,31 +51,23 @@ export default function InterviewPage() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    const stored = localStorage.getItem("prepcrew_user");
-    if (!stored) { router.push("/"); return; }
-    setUser(JSON.parse(stored));
-  }, [router]);
-
-  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isTyping]);
 
   const startInterview = async () => {
-    if (!user) return;
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch("/api/agent/interview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user.id, targetCompany, interviewType }),
+      const data = await jsonPost<{ sessionId: number; message: string }>("/api/agent/interview", {
+        targetCompany,
+        interviewType,
       });
-      const data = await res.json();
       setSessionId(data.sessionId);
       setMessages([{ role: "assistant", content: data.message, timestamp: new Date() }]);
       setPhase("interview");
       setExchangeCount(0);
-    } catch {
-      alert("Failed to start interview. Check your API key.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not start the interview.");
     } finally {
       setLoading(false);
     }
@@ -84,20 +79,20 @@ export default function InterviewPage() {
     setInput("");
     setMessages((prev) => [...prev, { role: "user", content: userMsg, timestamp: new Date() }]);
     setIsTyping(true);
+    setError(null);
 
     try {
-      const res = await fetch("/api/agent/interview", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId, userMessage: userMsg }),
+      const data = await jsonPut<{ message: string }>("/api/agent/interview", {
+        sessionId,
+        userMessage: userMsg,
       });
-      const data = await res.json();
       setMessages((prev) => [...prev, { role: "assistant", content: data.message, timestamp: new Date() }]);
       setExchangeCount((c) => c + 1);
-    } catch {
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The interviewer hit a problem. Please try again.");
       setMessages((prev) => [...prev, {
         role: "assistant",
-        content: "I apologize, there was a technical issue. Please continue.",
+        content: "I apologize, there was a technical issue. Please repeat your answer.",
         timestamp: new Date(),
       }]);
     } finally {
@@ -109,18 +104,18 @@ export default function InterviewPage() {
   const endInterview = async () => {
     if (!sessionId || isTyping) return;
     setIsTyping(true);
+    setError(null);
     try {
-      const res = await fetch("/api/agent/interview", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId, userMessage: "Thank you for the interview.", endInterview: true }),
+      const data = await jsonPut<{ message: string; feedback: Feedback }>("/api/agent/interview", {
+        sessionId,
+        userMessage: "Thank you for the interview.",
+        endInterview: true,
       });
-      const data = await res.json();
       setMessages((prev) => [...prev, { role: "assistant", content: data.message, timestamp: new Date() }]);
       setFeedback(data.feedback);
       setPhase("feedback");
-    } catch {
-      alert("Failed to end interview.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not generate your feedback.");
     } finally {
       setIsTyping(false);
     }
@@ -135,8 +130,9 @@ export default function InterviewPage() {
 
   return (
     <div className="min-h-screen bg-gray-950 text-white flex flex-col">
-      <Nav userName={user?.name} />
+      <Nav />
       <div className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 pt-20 pb-6 flex flex-col">
+        <ErrorBanner message={error} onDismiss={() => setError(null)} className="mb-4" />
 
         {phase === "setup" && (
           <div className="my-auto space-y-6">

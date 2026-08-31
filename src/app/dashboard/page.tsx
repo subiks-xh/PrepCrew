@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   LineChart,
@@ -19,45 +18,13 @@ import {
   Cell,
 } from "recharts";
 import { Nav } from "@/components/Nav";
+import { RequireUser } from "@/components/RequireUser";
 import { Spinner } from "@/components/ui/Spinner";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { weaknessToLabel, weaknessToColor } from "@/lib/utils";
-
-interface DashboardData {
-  stats: {
-    totalQuizzes: number;
-    completedQuizzes: number;
-    avgQuizScore: number;
-    totalInterviews: number;
-    completedInterviews: number;
-    avgInterviewScore: number;
-    weakAreasCount: number;
-    topWeakArea: string;
-  };
-  scoreTrend: Array<{ session: number; score: number; topic: string; date: string | null }>;
-  radarData: Array<{ topic: string; fullTopic: string; weakness: number; attempts: number }>;
-  topWeakAreas: Array<{
-    id: number;
-    topic: string;
-    subtopic: string;
-    weaknessScore: number | null;
-    attemptCount: number | null;
-    correctCount: number | null;
-  }>;
-  recentActivity: Array<{
-    id: number;
-    activityType: string;
-    description: string;
-    createdAt: string;
-  }>;
-  recentInterviews: Array<{
-    id: number;
-    targetCompany: string;
-    interviewType: string;
-    overallScore: number | null;
-    completed: boolean | null;
-    createdAt: string;
-  }>;
-}
+import { api } from "@/lib/api";
+import type { DashboardPayload } from "@/lib/dashboard.types";
+import { useUser } from "@/context/UserContext";
 
 const activityIcon: Record<string, string> = {
   diagnostician_analysis: "🔬",
@@ -67,26 +34,38 @@ const activityIcon: Record<string, string> = {
 };
 
 export default function DashboardPage() {
-  const router = useRouter();
-  const [user, setUser] = useState<{ id: number; name: string } | null>(null);
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+  return (
+    <RequireUser>
+      <DashboardContent />
+    </RequireUser>
+  );
+}
 
-  const load = useCallback(async (uid: number) => {
-    const res = await fetch(`/api/dashboard?userId=${uid}`);
-    if (res.ok) setData(await res.json());
-    setLoading(false);
+function DashboardContent() {
+  const { user } = useUser();
+  const [data, setData] = useState<DashboardPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await api<DashboardPayload>("/api/dashboard"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load your dashboard.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
-    const stored = localStorage.getItem("prepcrew_user");
-    if (!stored) { router.push("/"); return; }
-    const u = JSON.parse(stored);
-    setUser(u);
-    load(u.id);
-  }, [router, load]);
+    // Deferred a tick so the fetch's setState does not run inside the effect body.
+    const timer = setTimeout(() => void load(), 0);
+    return () => clearTimeout(timer);
+  }, [load]);
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <div className="min-h-screen bg-gray-950 flex items-center justify-center">
         <Spinner size="lg" />
@@ -98,7 +77,10 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-gray-950 text-white">
-      <Nav userName={user?.name} />
+      <Nav />
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
+        <ErrorBanner message={error} onDismiss={() => setError(null)} />
+      </div>
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-20 pb-12">
         {/* Header */}
         <div className="flex items-start justify-between mb-8">

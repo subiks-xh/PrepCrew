@@ -1,54 +1,106 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, type ReactNode } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 
-interface User {
+export interface User {
   id: number;
   name: string;
   email: string;
   targetCompanies: string[];
+  createdAt: string;
 }
 
 interface UserContextType {
   user: User | null;
-  setUser: (u: User | null) => void;
+  /** `true` until the first `/api/auth/me` round trip resolves. */
   isLoading: boolean;
+  signIn: (input: { name: string; email: string; targetCompanies: string[] }) => Promise<User>;
+  signOut: () => Promise<void>;
+  refresh: () => Promise<void>;
 }
 
 const UserContext = createContext<UserContextType>({
   user: null,
-  setUser: () => {},
   isLoading: true,
+  signIn: async () => {
+    throw new Error("UserProvider is missing — wrap the app in <UserProvider>");
+  },
+  signOut: async () => {},
+  refresh: async () => {},
 });
 
+/**
+ * Session state lives in an httpOnly cookie. This context only mirrors the
+ * public user object for rendering and reconciles it with the server on mount,
+ * so the browser never holds an identity the server has not confirmed.
+ */
 export function UserProvider({ children }: { children: ReactNode }) {
-  const [user, setUserState] = useState<User | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  useEffect(() => {
-    const stored = localStorage.getItem("prepcrew_user");
-    if (stored) {
-      try {
-        setUserState(JSON.parse(stored));
-      } catch {}
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auth/me", { cache: "no-store" });
+      if (!res.ok) throw new Error("session lookup failed");
+      const data = (await res.json()) as { user: User | null };
+      setUser(data.user);
+    } catch {
+      setUser(null);
+    } finally {
+      setIsLoading(false);
     }
-    setIsLoading(false);
   }, []);
 
-  const setUser = (u: User | null) => {
-    setUserState(u);
-    if (u) {
-      localStorage.setItem("prepcrew_user", JSON.stringify(u));
-    } else {
-      localStorage.removeItem("prepcrew_user");
-    }
-  };
+  useEffect(() => {
+    // Deferred a tick so the fetch's setState lands outside the effect body.
+    const timer = setTimeout(() => void refresh(), 0);
+    return () => clearTimeout(timer);
+  }, [refresh]);
 
-  return (
-    <UserContext.Provider value={{ user, setUser, isLoading }}>
-      {children}
-    </UserContext.Provider>
+  const signIn = useCallback(
+    async (input: { name: string; email: string; targetCompanies: string[] }) => {
+      const res = await fetch("/api/auth/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const body = (await res.json().catch(() => null)) as
+        | { user?: User; error?: { message?: string } }
+        | null;
+
+      if (!res.ok || !body?.user) {
+        throw new Error(body?.error?.message ?? "Could not create your profile. Please try again.");
+      }
+
+      setUser(body.user);
+      setIsLoading(false);
+      return body.user;
+    },
+    []
   );
+
+  const signOut = useCallback(async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      setUser(null);
+    }
+  }, []);
+
+  const value = useMemo(
+    () => ({ user, isLoading, signIn, signOut, refresh }),
+    [user, isLoading, signIn, signOut, refresh]
+  );
+
+  return <UserContext.Provider value={value}>{children}</UserContext.Provider>;
 }
 
 export function useUser() {

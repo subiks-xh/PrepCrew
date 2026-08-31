@@ -1,41 +1,29 @@
 "use client";
 
-import { useState, useEffect, Suspense } from "react";
+import { useState, useEffect, useCallback, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Nav } from "@/components/Nav";
+import { RequireUser } from "@/components/RequireUser";
 import { Spinner } from "@/components/ui/Spinner";
 import { AgentBadge } from "@/components/ui/AgentBadge";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { TOPICS } from "@/lib/utils";
+import { jsonPost } from "@/lib/api";
+import type { DrillQuestion, GradedAnswer } from "@/lib/agents/types";
+import { useUser } from "@/context/UserContext";
 import ReactMarkdown from "react-markdown";
 
-interface Question {
-  question: string;
-  options: string[];
-  correct: string;
-  explanation: string;
-  topic: string;
-  subtopic: string;
-  difficulty: "easy" | "medium" | "hard";
-}
-
 interface SessionResult {
+  sessionId: number;
   score: number;
   correct: number;
   total: number;
-  results: Array<{
-    question: string;
-    topic: string;
-    subtopic: string;
-    userAnswer: string;
-    correctAnswer: string;
-    explanation: string;
-    isCorrect: boolean;
-  }>;
+  results: GradedAnswer[];
 }
 
 interface DiagnosisResult {
   diagnosis: string;
-  topWeakAreas: Array<{ topic: string; subtopic: string; weaknessScore: number | null }>;
+  topWeakAreas: Array<{ topic: string; subtopic: string; weaknessScore: number }>;
 }
 
 const difficultyColors: Record<string, string> = {
@@ -48,13 +36,13 @@ function DrillContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const autoMode = searchParams.get("auto") === "true";
+  const { user } = useUser();
 
-  const [user, setUser] = useState<{ id: number; name: string } | null>(null);
   const [phase, setPhase] = useState<"setup" | "drilling" | "results" | "diagnosis">("setup");
   const [selectedTopic, setSelectedTopic] = useState<string>("");
   const [questionCount, setQuestionCount] = useState(5);
   const [sessionId, setSessionId] = useState<number | null>(null);
-  const [questions, setQuestions] = useState<Question[]>([]);
+  const [questions, setQuestions] = useState<DrillQuestion[]>([]);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selectedAnswer, setSelectedAnswer] = useState<string>("");
   const [answers, setAnswers] = useState<string[]>([]);
@@ -63,45 +51,47 @@ function DrillContent() {
   const [message, setMessage] = useState("");
   const [sessionResult, setSessionResult] = useState<SessionResult | null>(null);
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
+  const startDrill = useCallback(
+    async (topic: string, count: number) => {
+      setLoading(true);
+      setError(null);
+      setPhase("drilling");
+      try {
+        const data = await jsonPost<{
+          sessionId: number;
+          questions: DrillQuestion[];
+          message: string;
+        }>("/api/agent/drill", { topic: topic || undefined, count });
+        setSessionId(data.sessionId);
+        setQuestions(data.questions);
+        setMessage(data.message);
+        setCurrentIdx(0);
+        setAnswers([]);
+        setSelectedAnswer("");
+        setRevealed(false);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not generate questions.");
+        setPhase("setup");
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  // `?auto=true` (used by the dashboard "Quick Drill" shortcut) starts a drill
+  // on the user's weakest area immediately.
   useEffect(() => {
-    const stored = localStorage.getItem("prepcrew_user");
-    if (!stored) { router.push("/"); return; }
-    const u = JSON.parse(stored);
-    setUser(u);
-    if (autoMode) {
-      startDrill(u.id, "", questionCount);
-    }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const startDrill = async (userId: number, topic: string, count: number) => {
-    setLoading(true);
-    setPhase("drilling");
-    try {
-      const res = await fetch("/api/agent/drill", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId, topic: topic || undefined, count }),
-      });
-      const data = await res.json();
-      setSessionId(data.sessionId);
-      setQuestions(data.questions);
-      setMessage(data.message);
-      setCurrentIdx(0);
-      setAnswers([]);
-      setSelectedAnswer("");
-      setRevealed(false);
-    } catch {
-      alert("Failed to generate questions. Check your API key.");
-      setPhase("setup");
-    } finally {
-      setLoading(false);
-    }
-  };
+    if (!autoMode) return;
+    const timer = setTimeout(() => void startDrill("", questionCount), 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoMode, startDrill]);
 
   const handleStart = () => {
-    if (!user) return;
-    startDrill(user.id, selectedTopic, questionCount);
+    void startDrill(selectedTopic, questionCount);
   };
 
   const handleSelect = (opt: string) => {
@@ -129,25 +119,26 @@ function DrillContent() {
 
   const submitSession = async (finalAnswers: string[]) => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch("/api/agent/drill/submit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId, answers: finalAnswers }),
+      const result = await jsonPost<SessionResult>("/api/agent/drill/submit", {
+        sessionId,
+        answers: finalAnswers,
       });
-      const result = await res.json();
       setSessionResult(result);
 
-      // Run diagnostician
-      const diagRes = await fetch("/api/agent/diagnostician", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user?.id, answers: result.results }),
-      });
-      const diagData = await diagRes.json();
-      setDiagnosis(diagData);
-      setPhase("diagnosis");
-    } catch {
+      // Hand the session to the Diagnostician, which re-grades it server-side
+      // and folds it into the shared weak-area profile.
+      try {
+        const diag = await jsonPost<DiagnosisResult>("/api/agent/diagnostician", { sessionId });
+        setDiagnosis(diag);
+        setPhase("diagnosis");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "The Diagnostician could not analyse this session.");
+        setPhase("results");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not submit your answers.");
       setPhase("results");
     } finally {
       setLoading(false);
@@ -159,8 +150,9 @@ function DrillContent() {
 
   return (
     <div className="min-h-screen bg-gray-950 text-white">
-      <Nav userName={user?.name} />
+      <Nav />
       <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-20 pb-16">
+        <ErrorBanner message={error} onDismiss={() => setError(null)} className="mb-4" />
 
         {phase === "setup" && (
           <div className="space-y-6">
@@ -417,8 +409,16 @@ function DrillContent() {
 
 export default function DrillPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-gray-950 flex items-center justify-center"><Spinner size="lg" /></div>}>
-      <DrillContent />
-    </Suspense>
+    <RequireUser>
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-gray-950 flex items-center justify-center">
+            <Spinner size="lg" />
+          </div>
+        }
+      >
+        <DrillContent />
+      </Suspense>
+    </RequireUser>
   );
 }
